@@ -1,0 +1,959 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <!-- Webサーバー公開向けセキュリティメタタグ（外部通信・外部リソース読込・フォーム送信・ベースURI改ざんを遮断） -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src blob: data:; form-action 'none'; base-uri 'none';">
+  <!-- リファラ（参照元URL）の外部漏洩を防止 -->
+  <meta name="referrer" content="no-referrer">
+  <title>画像Exif情報削除君（ブラウザ完結・無劣化）</title>
+  <style>
+    /* ==========================================================================
+       カラー変数とベーススタイル（ライト/ダークモード自動対応）
+       ========================================================================== */
+    :root {
+      --bg-page: #f1f5f9;
+      --bg-card: #ffffff;
+      --bg-input: #f8fafc;
+      --bg-output: #f1f5f9;
+      --text-main: #0f172a;
+      --text-sub: #475569;
+      --text-muted: #94a3b8;
+      --border-color: #cbd5e1;
+      --border-focus: #2563eb;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-text: #ffffff;
+      --secondary-bg: #e2e8f0;
+      --secondary-hover: #cbd5e1;
+      --secondary-text: #1e293b;
+      --success-bg: #dcfce7;
+      --success-text: #166534;
+      --success-border: #86efac;
+      --error-bg: #fef2f2;
+      --error-text: #991b1b;
+      --error-border: #fecaca;
+      --warn-bg: #fffbeb;
+      --warn-text: #92400e;
+      --warn-border: #fde68a;
+      --badge-bg: #eff6ff;
+      --badge-text: #1e40af;
+      --shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.08), 0 8px 10px -6px rgba(15, 23, 42, 0.04);
+      --radius-lg: 16px;
+      --radius-md: 10px;
+      --radius-sm: 6px;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg-page: #0f172a;
+        --bg-card: #1e293b;
+        --bg-input: #0f172a;
+        --bg-output: #0b1120;
+        --text-main: #f8fafc;
+        --text-sub: #cbd5e1;
+        --text-muted: #64748b;
+        --border-color: #334155;
+        --border-focus: #3b82f6;
+        --primary: #3b82f6;
+        --primary-hover: #2563eb;
+        --primary-text: #ffffff;
+        --secondary-bg: #334155;
+        --secondary-hover: #475569;
+        --secondary-text: #f1f5f9;
+        --success-bg: #052e16;
+        --success-text: #86efac;
+        --success-border: #166534;
+        --error-bg: #450a0a;
+        --error-text: #fca5a5;
+        --error-border: #991b1b;
+        --warn-bg: #451a03;
+        --warn-text: #fcd34d;
+        --warn-border: #92400e;
+        --badge-bg: #172554;
+        --badge-text: #93c5fd;
+        --shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.4);
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Kaku Gothic ProN", "Hiragino Sans", Meiryo, sans-serif;
+      background-color: var(--bg-page);
+      color: var(--text-main);
+      line-height: 1.6;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px 16px;
+    }
+
+    /* ==========================================================================
+       メインカードコンテナ
+       ========================================================================== */
+    .container {
+      width: 100%;
+      max-width: 640px;
+      background-color: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow);
+      padding: 28px 24px;
+      transition: background-color 0.2s, border-color 0.2s;
+    }
+
+    @media (min-width: 480px) {
+      .container {
+        padding: 36px 32px;
+      }
+    }
+
+    /* ヘッダー */
+    .header {
+      margin-bottom: 24px;
+      border-bottom: 1px solid var(--border-color);
+      padding-bottom: 16px;
+    }
+
+    .title-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 6px;
+    }
+
+    .title-icon {
+      width: 28px;
+      height: 28px;
+      color: var(--primary);
+      flex-shrink: 0;
+    }
+
+    h1 {
+      font-size: 1.35rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: var(--text-main);
+    }
+
+    @media (min-width: 480px) {
+      h1 {
+        font-size: 1.5rem;
+      }
+    }
+
+    .subtitle {
+      font-size: 0.875rem;
+      color: var(--text-sub);
+    }
+
+    /* HTTPS非暗号化通信の注意バナー（Webサーバーのhttp://アクセス時のみ表示） */
+    .https-warning {
+      display: none;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 12px 14px;
+      margin-bottom: 18px;
+      background-color: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      border-radius: var(--radius-md);
+      color: var(--warn-text);
+      font-size: 0.825rem;
+      line-height: 1.5;
+    }
+
+    .https-warning.visible {
+      display: flex;
+    }
+
+    /* エラーメッセージボックス */
+    .error-box {
+      display: none;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 12px 14px;
+      margin-bottom: 18px;
+      background-color: var(--error-bg);
+      border: 1px solid var(--error-border);
+      border-radius: var(--radius-md);
+      color: var(--error-text);
+      font-size: 0.875rem;
+      font-weight: 500;
+    }
+
+    .error-box.visible {
+      display: flex;
+    }
+
+    /* ==========================================================================
+       ファイルドロップ・選択セクション
+       ========================================================================== */
+    .section {
+      margin-bottom: 22px;
+    }
+
+    .section-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.925rem;
+      font-weight: 600;
+      color: var(--text-main);
+      margin-bottom: 10px;
+    }
+
+    .hint-text {
+      font-size: 0.78rem;
+      font-weight: 400;
+      color: var(--text-sub);
+    }
+
+    .drop-zone {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 32px 18px;
+      background-color: var(--bg-input);
+      border: 2px dashed var(--border-color);
+      border-radius: var(--radius-md);
+      cursor: pointer;
+      text-align: center;
+      user-select: none;
+      transition: border-color 0.15s, background-color 0.15s, transform 0.05s;
+    }
+
+    .drop-zone:hover,
+    .drop-zone.dragover {
+      border-color: var(--primary);
+      background-color: var(--badge-bg);
+    }
+
+    .drop-zone:focus-visible {
+      outline: none;
+      border-color: var(--border-focus);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
+    }
+
+    .drop-zone:active {
+      transform: scale(0.995);
+    }
+
+    .drop-icon {
+      width: 36px;
+      height: 36px;
+      color: var(--primary);
+    }
+
+    .drop-title {
+      font-size: 0.95rem;
+      font-weight: 600;
+      color: var(--text-main);
+    }
+
+    .drop-sub {
+      font-size: 0.8rem;
+      color: var(--text-sub);
+    }
+
+    /* ==========================================================================
+       出力セクション（解析結果・ダウンロードボタン・クリアボタン）
+       ========================================================================== */
+    .output-section {
+      display: none;
+      margin-top: 24px;
+      padding-top: 22px;
+      border-top: 1px solid var(--border-color);
+    }
+
+    .output-section.visible {
+      display: block;
+    }
+
+    .result-card {
+      background-color: var(--bg-output);
+      border: 1.5px solid var(--border-color);
+      border-radius: var(--radius-md);
+      padding: 14px 16px;
+      margin-bottom: 14px;
+    }
+
+    .result-row {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--border-color);
+    }
+
+    @media (min-width: 480px) {
+      .result-row {
+        flex-direction: row;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 12px;
+      }
+    }
+
+    .result-row:last-child {
+      border-bottom: none;
+      padding-bottom: 0;
+    }
+
+    .result-row:first-child {
+      padding-top: 0;
+    }
+
+    .result-key {
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--text-sub);
+      flex-shrink: 0;
+    }
+
+    .result-val {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.86rem;
+      font-weight: 600;
+      color: var(--text-main);
+      word-break: break-all;
+      text-align: left;
+    }
+
+    @media (min-width: 480px) {
+      .result-val {
+        text-align: right;
+      }
+    }
+
+    /* 検出されたExifタグ一覧エリア */
+    .exif-detail-box {
+      margin-top: 10px;
+      padding: 10px 12px;
+      background-color: var(--bg-input);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-sm);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.78rem;
+      color: var(--text-sub);
+      max-height: 150px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+
+    .output-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .action-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+    }
+
+    @media (min-width: 480px) {
+      .action-group {
+        width: auto;
+        flex: 1 1 auto;
+      }
+    }
+
+    .download-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 12px 20px;
+      font-size: 0.95rem;
+      font-weight: 700;
+      color: var(--primary-text);
+      background-color: var(--primary);
+      border: none;
+      border-radius: var(--radius-md);
+      cursor: pointer;
+      box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25);
+      transition: background-color 0.15s, transform 0.08s;
+      flex: 1 1 auto;
+    }
+
+    @media (min-width: 480px) {
+      .download-btn {
+        flex: 0 0 auto;
+      }
+    }
+
+    .download-btn:hover {
+      background-color: var(--primary-hover);
+    }
+
+    .download-btn:active {
+      transform: translateY(1px);
+    }
+
+    .clear-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 12px 14px;
+      font-size: 0.925rem;
+      font-weight: 600;
+      color: var(--text-sub);
+      background-color: transparent;
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-md);
+      cursor: pointer;
+      transition: background-color 0.15s, color 0.15s, border-color 0.15s;
+    }
+
+    .clear-btn:hover {
+      background-color: var(--error-bg);
+      color: var(--error-text);
+      border-color: var(--error-border);
+    }
+
+    .status-badges {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.8rem;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-weight: 600;
+      background-color: var(--badge-bg);
+      color: var(--badge-text);
+    }
+
+    .badge.verified {
+      background-color: var(--success-bg);
+      color: var(--success-text);
+    }
+
+    /* 処理仕様とセキュリティ補足 */
+    .spec-note {
+      margin-top: 22px;
+      padding: 12px 14px;
+      background-color: var(--bg-input);
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-color);
+      font-size: 0.8rem;
+      color: var(--text-sub);
+    }
+
+    .spec-note strong {
+      color: var(--text-main);
+      display: block;
+      margin-bottom: 4px;
+    }
+
+    .spec-note ul {
+      padding-left: 18px;
+    }
+
+    .spec-note li {
+      margin-bottom: 2px;
+    }
+  </style>
+</head>
+<body>
+
+  <main class="container">
+    <!-- ヘッダー -->
+    <header class="header">
+      <div class="title-row">
+        <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+          <circle cx="8.5" cy="8.5" r="1.5"></circle>
+          <polyline points="21 15 16 10 5 21"></polyline>
+        </svg>
+        <h1>画像Exif情報削除君</h1>
+      </div>
+      <p class="subtitle">サーバーへ画像を送信せず、ブラウザ内のみでJPEGのExif・メタデータを無劣化で削除します。</p>
+    </header>
+
+    <!-- 非HTTPS接続時の注意喚起バナー（Webサーバーのhttp://アクセス時のみ表示・file://では非表示） -->
+    <div id="httpsWarning" class="https-warning" role="status">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0; margin-top:2px;" aria-hidden="true">
+        <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+        <line x1="12" y1="9" x2="12" y2="13"></line>
+        <line x1="12" y1="17" x2="12.01" y2="17"></line>
+      </svg>
+      <span>現在暗号化されていないHTTP接続（<code>http://</code>）でアクセスされています。Webサーバー上で運用する場合は、通信経路での盗聴や改ざんを防ぐため <strong>HTTPS（<code>https://</code>）</strong> での公開を強く推奨します。</span>
+    </div>
+
+    <!-- バリデーション・解析エラー表示領域 -->
+    <div id="errorBox" class="error-box" role="alert" aria-live="polite">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0; margin-top:2px;" aria-hidden="true">
+        <circle cx="12" cy="12" r="10"></circle>
+        <line x1="12" y1="8" x2="12" y2="12"></line>
+        <line x1="12" y1="16" x2="12.01" y2="16"></line>
+      </svg>
+      <span id="errorMessage"></span>
+    </div>
+
+    <!-- 入力：画像ファイル選択・ドロップエリア -->
+    <section class="section" aria-labelledby="fileSelectHeading">
+      <div class="section-label">
+        <span id="fileSelectHeading">対象画像（1ファイルずつ処理）</span>
+        <span class="hint-text">JPEG形式（最大 50MB）</span>
+      </div>
+
+      <div id="dropZone" class="drop-zone" role="button" tabindex="0" aria-labelledby="fileSelectHeading">
+        <svg class="drop-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+          <polyline points="17 8 12 3 7 8"></polyline>
+          <line x1="12" y1="3" x2="12" y2="15"></line>
+        </svg>
+        <span class="drop-title">ここにJPEG画像をドラッグ＆ドロップ、またはクリックして選択</span>
+        <span class="drop-sub">対応拡張子：.jpg / .jpeg（外部サーバーへのアップロードは行われません）</span>
+        <input type="file" id="fileInput" accept="image/jpeg,.jpg,.jpeg" hidden>
+      </div>
+    </section>
+
+    <!-- 出力エリア -->
+    <section id="outputSection" class="output-section" aria-labelledby="outputHeading">
+      <div class="section-label">
+        <span id="outputHeading">処理結果（ブラウザメモリ内で生成）</span>
+        <span class="hint-text" id="sizeDiffLabel">0 B</span>
+      </div>
+
+      <div class="result-card">
+        <div class="result-row">
+          <span class="result-key">元ファイル名</span>
+          <span class="result-val" id="resOrigName">-</span>
+        </div>
+        <div class="result-row">
+          <span class="result-key">保存ファイル名</span>
+          <span class="result-val" id="resCleanName">-</span>
+        </div>
+        <div class="result-row">
+          <span class="result-key">除去されたメタデータ</span>
+          <span class="result-val" id="resRemovedSummary">-</span>
+        </div>
+        <div id="exifDetailBox" class="exif-detail-box"></div>
+      </div>
+
+      <div class="output-actions">
+        <div class="action-group">
+          <button type="button" id="downloadBtn" class="download-btn">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            <span>削除済み画像を保存</span>
+          </button>
+
+          <button type="button" id="clearBtn" class="clear-btn" title="メモリ上の処理データと表示を消去します">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="3 6 5 6 21 6"></polyline>
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+              <path d="M10 11v6"></path>
+              <path d="M14 11v6"></path>
+            </svg>
+            <span>クリア</span>
+          </button>
+        </div>
+
+        <div class="status-badges">
+          <span id="ruleBadge" class="badge verified">✓ 無劣化処理完了</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 処理仕様とWebサーバー公開時のセキュリティ補足 -->
+    <aside class="spec-note">
+      <strong>適用されている処理仕様・セキュリティ対策：</strong>
+      <ul>
+        <li>外部ライブラリ不使用・CSP（<code>connect-src 'none'</code>）により外部への画像送信を完全遮断</li>
+        <li>ピクセルデータを再圧縮せず、メタデータ領域（<code>APP1: Exif/XMP</code>, <code>APP13: IPTC</code>, <code>COM: コメント</code>）のみをバイナリレベルで除去</li>
+        <li>再圧縮を行わないため、スマホで縦向き撮影した写真の回転情報（Orientation）を削除すると横向き表示になる場合があります</li>
+      </ul>
+    </aside>
+  </main>
+
+  <script>
+    (function () {
+      "use strict";
+
+      // ========================================================================
+      // 0. クリックジャッキング多層防御（Webサーバー・ローカル file:// 両立版）
+      // ========================================================================
+      let isFramed = false;
+      try {
+        isFramed = window.self !== window.top;
+        if (!isFramed && window.top) {
+          void window.top.location.href;
+        }
+      } catch (e) {
+        isFramed = true;
+      }
+
+      if (isFramed) {
+        try {
+          window.top.location = window.self.location;
+        } catch (e) {
+          document.documentElement.style.display = "none";
+        }
+        return;
+      }
+
+      // ========================================================================
+      // 1. 定数・状態変数
+      // ========================================================================
+      const MAX_FILE_SIZE = 50 * 1024 * 1024; // DoS・メモリ枯渇防止上限（50MB）
+      let currentObjectUrl = null;
+      let currentDownloadName = "clean_image.jpg";
+
+      // ========================================================================
+      // 2. DOM要素の取得
+      // ========================================================================
+      const httpsWarning = document.getElementById("httpsWarning");
+      const errorBox = document.getElementById("errorBox");
+      const errorMessage = document.getElementById("errorMessage");
+
+      const dropZone = document.getElementById("dropZone");
+      const fileInput = document.getElementById("fileInput");
+
+      const outputSection = document.getElementById("outputSection");
+      const sizeDiffLabel = document.getElementById("sizeDiffLabel");
+      const resOrigName = document.getElementById("resOrigName");
+      const resCleanName = document.getElementById("resCleanName");
+      const resRemovedSummary = document.getElementById("resRemovedSummary");
+      const exifDetailBox = document.getElementById("exifDetailBox");
+      const ruleBadge = document.getElementById("ruleBadge");
+
+      const downloadBtn = document.getElementById("downloadBtn");
+      const clearBtn = document.getElementById("clearBtn");
+
+      // ========================================================================
+      // 3. UI補助・サニタイズ関数
+      // ========================================================================
+      function showError(msg) {
+        revokeCurrentUrl();
+        outputSection.classList.remove("visible");
+        errorMessage.textContent = msg;
+        errorBox.classList.add("visible");
+      }
+
+      function clearError() {
+        errorMessage.textContent = "";
+        errorBox.classList.remove("visible");
+      }
+
+      function revokeCurrentUrl() {
+        if (currentObjectUrl) {
+          URL.revokeObjectURL(currentObjectUrl);
+          currentObjectUrl = null;
+        }
+      }
+
+      /**
+       * パストラバーサル・制御文字対策のダウンロードファイル名サニタイズ
+       */
+      function sanitizeFileName(name) {
+        const base = String(name).replace(/^.*[\\/]/, "").replace(/\.[^/.]+$/, "");
+        const safe = base.replace(/[^a-zA-Z0-9_\-\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FAF]/g, "_");
+        return (safe || "image") + "_noexif.jpg";
+      }
+
+      function formatBytes(bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+        return (bytes / (1024 * 1024)).toFixed(2) + " MB";
+      }
+
+      /**
+       * Webサーバー上で非HTTPS（http:// かつ localhost 以外）の場合のみ警告を表示
+       */
+      function checkTransportSecurity() {
+        const protocol = window.location.protocol;
+        const hostname = window.location.hostname;
+        const isLocalhost =
+          hostname === "localhost" ||
+          hostname === "127.0.0.1" ||
+          hostname === "[::1]" ||
+          hostname === "";
+
+        if (protocol === "http:" && !isLocalhost) {
+          httpsWarning.classList.add("visible");
+        }
+      }
+
+      // ========================================================================
+      // 4. JPEGバイナリ解析・Exif/メタデータ無劣化削除処理
+      // ========================================================================
+      /**
+       * APP1セグメント内の簡易ヘッダ種別（Exif / XMP 等）を安全に識別する
+       */
+      function identifyApp1Type(view, dataStart, dataLength) {
+        if (dataLength >= 6) {
+          // "Exif\0\0" (0x45 0x78 0x69 0x66 0x00 0x00)
+          if (
+            view.getUint32(dataStart) === 0x45786966 &&
+            view.getUint16(dataStart + 4) === 0x0000
+          ) {
+            return "Exif撮影情報";
+          }
+        }
+        if (dataLength >= 29) {
+          // "http://ns.adobe.com/xap/1.0/\0"
+          const sig = "http://ns.adobe.com/xap/1.0/";
+          let match = true;
+          for (let i = 0; i < sig.length; i++) {
+            if (view.getUint8(dataStart + i) !== sig.charCodeAt(i)) {
+              match = false;
+              break;
+            }
+          }
+          if (match) return "XMPメタデータ";
+        }
+        return "APP1拡張メタデータ";
+      }
+
+      /**
+       * JPEGのArrayBufferからメタデータセグメントを境界検証付きで除去する
+       */
+      function stripJpegMetadata(arrayBuffer) {
+        const view = new DataView(arrayBuffer);
+        const byteLength = view.byteLength;
+
+        // 1. 先頭マジックナンバー検証 (SOI: 0xFFD8)
+        if (byteLength < 4 || view.getUint16(0) !== 0xFFD8) {
+          throw new Error("有効なJPEGファイルではありません（ファイルヘッダ不一致）。");
+        }
+
+        const chunks = [arrayBuffer.slice(0, 2)];
+        let offset = 2;
+        const removedDetails = [];
+        let loopGuard = 0;
+
+        while (offset < byteLength) {
+          // 無限ループ・異常細分化セグメント攻撃の防止
+          if (++loopGuard > 10000) {
+            throw new Error("JPEG構造の解析上限を超えました（不正なファイル構造）。");
+          }
+
+          // マーカー前のパディング(0xFFの連続)をスキップ
+          while (offset < byteLength && view.getUint8(offset) === 0xFF) {
+            offset++;
+          }
+          if (offset >= byteLength) break;
+
+          const markerLow = view.getUint8(offset);
+          const marker = 0xFF00 | markerLow;
+          const markerStart = offset - 1;
+          offset++;
+
+          // SOS (0xFFDA: 画像データ本体の開始) に到達したら残りを一括保持して終了
+          if (marker === 0xFFDA) {
+            chunks.push(arrayBuffer.slice(markerStart));
+            break;
+          }
+
+          // EOI (0xFFD9: 画像終端)
+          if (marker === 0xFFD9) {
+            chunks.push(arrayBuffer.slice(markerStart, markerStart + 2));
+            break;
+          }
+
+          // 長さフィールドを持たないスタンドアロンマーカー (RST0-RST7, TEM)
+          if ((marker >= 0xFFD0 && marker <= 0xFFD7) || marker === 0xFF01) {
+            chunks.push(arrayBuffer.slice(markerStart, markerStart + 2));
+            continue;
+          }
+
+          // 境界チェック：セグメント長（2バイト）が読み取れるか
+          if (offset + 2 > byteLength) {
+            throw new Error("JPEGセグメント長が途中で途切れています（ファイル破損）。");
+          }
+
+          const length = view.getUint16(offset);
+
+          // 長さは自身の2バイトを含むため最小値は2。かつファイル終端を超えないこと
+          if (length < 2 || offset + length > byteLength) {
+            throw new Error("不正なセグメント長を検出しました（境界外参照の防止）。");
+          }
+
+          const dataStart = offset + 2;
+          const dataLength = length - 2;
+          const segmentEnd = offset + length;
+
+          // 削除対象メタデータ領域の判定
+          if (marker === 0xFFE1) {
+            const label = identifyApp1Type(view, dataStart, dataLength);
+            removedDetails.push(`・[0xFFE1] ${label} (${formatBytes(length + 2)})`);
+          } else if (marker === 0xFFED) {
+            removedDetails.push(`・[0xFFED] IPTC / Photoshop情報 (${formatBytes(length + 2)})`);
+          } else if (marker === 0xFFFE) {
+            removedDetails.push(`・[0xFFFE] JPEGコメント領域 (${formatBytes(length + 2)})`);
+          } else {
+            chunks.push(arrayBuffer.slice(markerStart, segmentEnd));
+          }
+
+          offset = segmentEnd;
+        }
+
+        // 残したチャンクを1つのArrayBufferへ結合
+        const totalLength = chunks.reduce((sum, buf) => sum + buf.byteLength, 0);
+        const result = new Uint8Array(totalLength);
+        let pos = 0;
+        for (const buf of chunks) {
+          result.set(new Uint8Array(buf), pos);
+          pos += buf.byteLength;
+        }
+
+        return {
+          cleanBuffer: result.buffer,
+          removedDetails: removedDetails
+        };
+      }
+
+      // ========================================================================
+      // 5. ファイル処理・イベントハンドラ
+      // ========================================================================
+      async function handleFile(file) {
+        clearError();
+        revokeCurrentUrl();
+
+        if (!file) return;
+
+        if (file.size === 0) {
+          showError("空のファイルは処理できません。");
+          return;
+        }
+
+        if (file.size > MAX_FILE_SIZE) {
+          showError("ファイルサイズが上限（50MB）を超えています。");
+          return;
+        }
+
+        try {
+          const buffer = await file.arrayBuffer();
+          const { cleanBuffer, removedDetails } = stripJpegMetadata(buffer);
+
+          const blob = new Blob([cleanBuffer], { type: "image/jpeg" });
+          currentObjectUrl = URL.createObjectURL(blob);
+          currentDownloadName = sanitizeFileName(file.name);
+
+          resOrigName.textContent = file.name;
+          resCleanName.textContent = currentDownloadName;
+          sizeDiffLabel.textContent =
+            formatBytes(file.size) + " → " + formatBytes(cleanBuffer.byteLength);
+
+          if (removedDetails.length > 0) {
+            resRemovedSummary.textContent = removedDetails.length + " 件の領域を削除";
+            exifDetailBox.textContent = removedDetails.join("\n");
+            ruleBadge.textContent = "✓ Exif削除・無劣化出力完了";
+          } else {
+            resRemovedSummary.textContent = "0 件（元々Exifなし）";
+            exifDetailBox.textContent = "削除対象のExif・メタデータ領域は検出されませんでした。";
+            ruleBadge.textContent = "✓ 確認完了（メタデータなし）";
+          }
+
+          outputSection.classList.add("visible");
+        } catch (err) {
+          showError(
+            err && err.message ? err.message : "画像ファイルの解析に失敗しました。"
+          );
+        }
+      }
+
+      function handleClear() {
+        clearError();
+        revokeCurrentUrl();
+        fileInput.value = "";
+        outputSection.classList.remove("visible");
+        resOrigName.textContent = "-";
+        resCleanName.textContent = "-";
+        resRemovedSummary.textContent = "-";
+        exifDetailBox.textContent = "";
+        sizeDiffLabel.textContent = "0 B";
+      }
+
+      function handleDownload() {
+        if (!currentObjectUrl) {
+          showError("保存する画像データがありません。先に画像を選択してください。");
+          return;
+        }
+        const a = document.createElement("a");
+        a.href = currentObjectUrl;
+        a.download = currentDownloadName;
+        a.click();
+      }
+
+      // ドロップゾーン操作（クリック・キーボード・ドラッグ＆ドロップ）
+      dropZone.addEventListener("click", () => fileInput.click());
+      dropZone.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          fileInput.click();
+        }
+      });
+
+      dropZone.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        dropZone.classList.add("dragover");
+      });
+
+      dropZone.addEventListener("dragleave", () => {
+        dropZone.classList.remove("dragover");
+      });
+
+      dropZone.addEventListener("drop", (e) => {
+        e.preventDefault();
+        dropZone.classList.remove("dragover");
+        if (e.dataTransfer && e.dataTransfer.files.length > 0) {
+          if (e.dataTransfer.files.length > 1) {
+            showError("安全のため、一度に処理できる画像は1ファイルのみです。");
+            return;
+          }
+          handleFile(e.dataTransfer.files[0]);
+        }
+      });
+
+      fileInput.addEventListener("change", (e) => {
+        if (e.target.files && e.target.files.length > 0) {
+          handleFile(e.target.files[0]);
+        }
+      });
+
+      downloadBtn.addEventListener("click", handleDownload);
+      clearBtn.addEventListener("click", handleClear);
+
+      // ページ離脱時にメモリ上のBlob URLと表示情報を解放
+      window.addEventListener("pagehide", () => {
+        handleClear();
+      });
+
+      // 初期表示時の通信環境チェック
+      window.addEventListener("DOMContentLoaded", () => {
+        checkTransportSecurity();
+      });
+    })();
+  </script>
+</body>
+</html>
